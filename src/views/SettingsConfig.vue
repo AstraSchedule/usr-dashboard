@@ -27,6 +27,10 @@ const dynamicForm = reactive({
   banner_text: '',
   // 结束横幅：今日课程结束后覆盖课表位置显示；留空则不做结束横幅，直接进入明日课表预览
   end_banner_text: '',
+  // 过渡提示：切换到预览课表前播放的文案，每行一条，按顺序播放；留空沿用客户端内置文案
+  preview_prompt_tomorrow: '',
+  preview_prompt_crossday: '',
+  preview_prompt_weekend: '',
   // 新增：存在天气预警时，用预警信息替代横幅文本
   weather_alert_override: false,
   // 新增：是否使用简略的天气预警信息
@@ -58,6 +62,9 @@ function buildPayload(){
     week_display: dynamicForm.week_display,
     banner_text: dynamicForm.banner_text,
     end_banner_text: dynamicForm.end_banner_text,
+    preview_prompt_tomorrow: dynamicForm.preview_prompt_tomorrow,
+    preview_prompt_crossday: dynamicForm.preview_prompt_crossday,
+    preview_prompt_weekend: dynamicForm.preview_prompt_weekend,
     // 新增字段随 payload 一并提交
     weather_alert_override: dynamicForm.weather_alert_override,
     weather_alert_brief: dynamicForm.weather_alert_brief,
@@ -127,6 +134,9 @@ useRequest(getSettings,{
     week_display:true,
     banner_text:'',
     end_banner_text:'',
+    preview_prompt_tomorrow:'',
+    preview_prompt_crossday:'',
+    preview_prompt_weekend:'',
     weather_alert_override:false,
     weather_alert_brief:false,
     css_style:{},
@@ -146,6 +156,9 @@ useRequest(getSettings,{
     dynamicForm.week_display = data.week_display
     dynamicForm.banner_text = data.banner_text
     dynamicForm.end_banner_text = data.end_banner_text || ''
+    dynamicForm.preview_prompt_tomorrow = data.preview_prompt_tomorrow || ''
+    dynamicForm.preview_prompt_crossday = data.preview_prompt_crossday || ''
+    dynamicForm.preview_prompt_weekend = data.preview_prompt_weekend || ''
     // 新增字段回填（后端未返回时默认 false）
     dynamicForm.weather_alert_override = !!data.weather_alert_override
     dynamicForm.weather_alert_brief = !!data.weather_alert_brief
@@ -221,6 +234,20 @@ const preview = computed(()=> JSON.stringify(buildPayload(), null, 2))
             </n-form-item>
             <NText depth="3" style="font-size: 12px;">
               今日课程结束后，此处不为空则用该文案覆盖课表原位置显示（居中、不滚动）；为空则改为显示下一个有课日的课表，之后 6 天都没课时只隐藏倒计时。
+            </NText>
+          </NCard>
+          <NCard size="small" title="课表切换过渡提示">
+            <n-form-item label="明日有课">
+              <NInput v-model:value="dynamicForm.preview_prompt_tomorrow" type="textarea" :autosize="{minRows:1,maxRows:4}" placeholder="明日课程如下：" clearable />
+            </n-form-item>
+            <n-form-item label="明天没课、之后有课">
+              <NInput v-model:value="dynamicForm.preview_prompt_crossday" type="textarea" :autosize="{minRows:1,maxRows:4}" placeholder="跨天有课：" clearable />
+            </n-form-item>
+            <n-form-item label="之后都没课">
+              <NInput v-model:value="dynamicForm.preview_prompt_weekend" type="textarea" :autosize="{minRows:1,maxRows:4}" placeholder="🎉周末愉快" clearable />
+            </n-form-item>
+            <NText depth="3" style="font-size: 12px;">
+              今日课程结束后，切到预览课表前先淡出课表、播放这些提示再淡入。每行一条，按顺序播放；留空则沿用客户端内置文案。
             </NText>
           </NCard>
           <!-- 新增：天气预警覆盖横幅设置 -->

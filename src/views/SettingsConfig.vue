@@ -230,10 +230,10 @@ const preview = computed(()=> JSON.stringify(buildPayload(), null, 2))
           </NCard>
           <NCard size="small" title="结束横幅">
             <n-form-item label="end_banner_text">
-              <NInput v-model:value="dynamicForm.end_banner_text" placeholder="空则显示明日课表预览" clearable />
+              <NInput v-model:value="dynamicForm.end_banner_text" placeholder="留空则沿用课表配置里的静态文案" clearable />
             </n-form-item>
             <NText depth="3" style="font-size: 12px;">
-              今日课程结束后，此处不为空则用该文案覆盖课表原位置显示（居中、不滚动）；为空则改为显示下一个有课日的课表，之后 6 天都没课时只隐藏倒计时。
+              今日课程结束后，此处不为空则用该文案覆盖课表原位置显示（居中、不滚动）；留空时若课表配置里另有静态结束文案，则沿用该文案；两者都为空才进入课表预览。
             </NText>
           </NCard>
           <NCard size="small" title="课表切换过渡提示">

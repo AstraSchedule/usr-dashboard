@@ -183,12 +183,27 @@ test('mergePeriodRotationEntries 替换旧的逐节轮换条目且不碰其它�
   const plain = { when: { kind: 'weekly', everyWeeks: 2, weekOffset: 0 }, action: { schedule: { periods: [{ no: 1, subject: '物' }] } } }
   const dated = { when: { kind: 'date', date: '2026-09-01' }, action: { schedule: { periods: [{ no: 1, subject: '化' }] } } }
   const stale = expandPerDayRotation([{ weekday: 3, periods: [{ no: 1, weeks: ['语', '英', '数'] }] }]).entries
-  const days = [{ weekday: 1, periods: [{ no: 1, weeks: ['语', '英'] }] }]
+  const days = [{ weekday: 3, periods: [{ no: 1, weeks: ['语', '英'] }] }]
   const merged = mergePeriodRotationEntries([plain, ...stale, dated], days)
+  // 重建的条目落回原来那一天的位置：plain 在前、dated 仍排在逐节轮换之后
   assert.equal(merged.entries.length, 4)
-  assert.deepEqual(merged.entries.slice(0, 2), [plain, dated])
-  assert.deepEqual(merged.entries.slice(2).map(e => e.when.weekdays), [[1], [1]])
+  assert.deepEqual(merged.entries[0], plain)
+  assert.deepEqual(merged.entries[3], dated)
+  assert.deepEqual(merged.entries.slice(1, 3).map(e => e.when.weekdays), [[3], [3]])
   assert.ok(merged.entries.every(e => isGeneratedPeriodRotationEntry(e) || e === plain || e === dated))
+})
+
+test('mergePeriodRotationEntries 保持逐节轮换条目原来的执行顺序', () => {
+  // 手工条目排在逐节轮换之后，且覆盖同一天同一节：重建后仍必须排在后面最后生效
+  const manual = { when: { kind: 'date', date: '2026-09-01' }, action: { schedule: { periods: [{ no: 1, subject: '班会' }] } } }
+  const stale = expandPerDayRotation([{ weekday: 1, periods: [{ no: 1, weeks: ['语', '英'] }] }]).entries
+  const days = [{ weekday: 1, periods: [{ no: 1, weeks: ['数', '英'] }] }]
+  const merged = mergePeriodRotationEntries([...stale, manual], days)
+  const manualIdx = merged.entries.indexOf(manual)
+  const generatedIdx = merged.entries.findIndex(e => isGeneratedPeriodRotationEntry(e))
+  assert.ok(generatedIdx >= 0, '重建条目存在')
+  assert.ok(manualIdx > generatedIdx, '手工条目仍排在逐节轮换之后')
+  assert.equal(merged.entries.length, 3)
 })
 
 test('周期没铺满的每周轮换条目不被接管', () => {

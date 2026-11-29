@@ -251,7 +251,32 @@ export function mergePeriodRotationEntries(entries, days, makeKey) {
   const list = Array.isArray(entries) ? entries : []
   const { managed } = collectManagedPeriodEntries(list)
   const { entries: expanded, errors } = expandPerDayRotation(days, makeKey)
-  return { entries: [...list.filter(entry => !managed.has(entry)), ...expanded], errors }
+  // 按天分组：重建的条目要落回原来那一天的位置。
+  // 直接「删掉旧的 + 全部追加到末尾」会把逐节轮换整体挪到最后生效，
+  // 让排在它后面的手工条目失去优先级（只改任务名再保存也会变语义）。
+  const byWeekday = new Map()
+  for (const entry of expanded) {
+    const weekday = Number(entry?.when?.weekdays?.[0])
+    if (!byWeekday.has(weekday)) byWeekday.set(weekday, [])
+    byWeekday.get(weekday).push(entry)
+  }
+  const placed = new Set()
+  const merged = []
+  for (const entry of list) {
+    if (!managed.has(entry)) {
+      merged.push(entry)
+      continue
+    }
+    const weekday = asManagedCandidate(entry)?.weekday
+    if (placed.has(weekday)) continue
+    placed.add(weekday)
+    merged.push(...(byWeekday.get(weekday) || []))
+  }
+  // 视图里新加的天没有旧条目可替换，追加到末尾
+  for (const [weekday, group] of byWeekday) {
+    if (!placed.has(weekday)) merged.push(...group)
+  }
+  return { entries: merged, errors }
 }
 
 // ---- 周次定位：编辑/预览时自动落到「这一周实际执行的方案」 ----

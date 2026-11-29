@@ -169,9 +169,10 @@ function periodCycleErrorText(errors) {
 }
 
 // 进入逐节轮换视图：只接管「逐节轮换」形状的条目，其余条目留在条目列表里互不干扰
-function enterPeriodView() {
+async function enterPeriodView() {
   periodDays.value = collapseEntriesToPerDay(form.entries)
-  void loadPeriodConfigForScope()
+  await loadClassTimetableLabels(pickSingleClass(form.scope))
+  await loadPeriodConfigForScope()
   if (periodDays.value.length === 0 && form.entries.length > 0) {
     message.info('当前条目不是逐节轮换，视图为空；其余条目不受影响')
   }
@@ -217,7 +218,7 @@ function switchView(mode) {
   if (mode === 'period') {
     if (!periodRotationAvailable.value) return
     if (viewMode.value === 'rotation') flushRotationView()
-    enterPeriodView()
+    void enterPeriodView()
     viewMode.value = mode
     return
   }
@@ -715,6 +716,28 @@ async function loadPeriodConfig(school, grade) {
   }
 }
 
+// 每天用哪张作息表只存在班级课表里（DailyClass[].Timetable）。
+// 「添加一天」的默认节数依赖它，所以进入视图时就要取，不能以导入轮换课程为前提，
+// 否则首次手动添加一天会退回全局限的最大值（也就是「莫名变成最长那天」）。
+function applyTimetableLabels(dailyClass) {
+  const labels = {}
+  for (let idx = 0; idx < (Array.isArray(dailyClass) ? dailyClass.length : 0); idx++) {
+    labels[idx] = String(dailyClass[idx]?.timetable || '')
+  }
+  periodTimetableLabels.value = labels
+}
+
+async function loadClassTimetableLabels(target) {
+  if (!target) return
+  try {
+    const { dailyClass } = await fetchClassScheduleRaw(target.school, target.grade, target.cls)
+    applyTimetableLabels(dailyClass)
+  } catch (e) {
+    // 只是默认节数的辅助信息，取不到就退回生效域上限
+    console.warn('[autorun] 班级作息表映射读取失败', e)
+  }
+}
+
 // 进入视图或导入后按当前生效域取一次配置（学校/年级级也能取到作息表配置）
 function loadPeriodConfigForScope() {
   const pair = pickSchoolGrade(form.scope)
@@ -737,9 +760,7 @@ async function importFromClassSchedule() {
       return
     }
     periodDays.value = days
-    const labels = {}
-    dailyClass.forEach((day, idx) => { labels[idx] = String(day?.timetable || '') })
-    periodTimetableLabels.value = labels
+    applyTimetableLabels(dailyClass)
     await loadPeriodConfig(target.school, target.grade)
     message.success('已导入 ' + days.length + ' 天，保存将展开为 ' + countExpandedEntries(days) + ' 条每周轮换条目')
   } catch (e) {

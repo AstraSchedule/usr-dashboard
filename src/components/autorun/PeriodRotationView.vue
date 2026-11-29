@@ -3,7 +3,7 @@
 // 组件不直接修改 modelValue，统一通过 update:modelValue 回传新数组（与 ActionEditor 一致）。
 import { computed, ref, toRaw, watch } from 'vue'
 import { NButton, NCard, NInputNumber, NSelect, NSpace, NTag, NText } from 'naive-ui'
-import { WEEKDAY_LABELS, activeCycleWeek, dayCycleWeeks } from '@/utils/rotation.js'
+import { WEEKDAY_LABELS, activeCycleWeek, configuredPeriods, dayCycleWeeks } from '@/utils/rotation.js'
 
 const props = defineProps({
   modelValue: { type: Array, default: () => [] },
@@ -61,8 +61,10 @@ function mutate(fn) {
   emit('update:modelValue', next)
 }
 
+// 预览的周期必须与保存时一致：只有配置过科目的节次才计入周期。
+// 用全部节次算会让「加了周槽但都空着」的天显示更长周期，预览的周次就与真正保存的规则对不上
 function cycleOf(day) {
-  return dayCycleWeeks(day?.periods)
+  return dayCycleWeeks(configuredPeriods(day?.periods))
 }
 
 // 某天默认预览的周：学期第几周折算进该天的周期

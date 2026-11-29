@@ -62,7 +62,8 @@ import {
   expandPerDayRotation,
   importFromClassList,
   isGeneratedPeriodRotationEntry,
-  mergePeriodRotationEntries
+  mergePeriodRotationEntries,
+  termWeekNumber
 } from '@/utils/rotation.js'
 
 // ============================================================
@@ -134,6 +135,11 @@ const periodDays = ref([])
 const periodImporting = ref(false)
 const periodDivider = ref({})
 const periodTimetableLabels = ref({})
+// { 星期下标: 节数 }：各天作息表决定的节数，供「添加一天」给默认值（每天结束节次可以不同）
+const periodNeedByWeekday = ref({})
+// 开学日期（YYYY-MM-DD）：用来把「这一周」换算成学期第几周，预览默认定位到本周执行的方案
+const periodTermStart = ref('')
+const periodTermWeek = computed(() => termWeekNumber(periodTermStart.value))
 
 function emptyAction() {
   const action = createAction(form.type)
@@ -163,8 +169,10 @@ function periodCycleErrorText(errors) {
 }
 
 // 进入逐节轮换视图：只接管「逐节轮换」形状的条目，其余条目留在条目列表里互不干扰
-function enterPeriodView() {
+async function enterPeriodView() {
   periodDays.value = collapseEntriesToPerDay(form.entries)
+  await loadClassTimetableLabels(pickSingleClass(form.scope))
+  await loadPeriodConfigForScope()
   if (periodDays.value.length === 0 && form.entries.length > 0) {
     message.info('当前条目不是逐节轮换，视图为空；其余条目不受影响')
   }
@@ -210,7 +218,7 @@ function switchView(mode) {
   if (mode === 'period') {
     if (!periodRotationAvailable.value) return
     if (viewMode.value === 'rotation') flushRotationView()
-    enterPeriodView()
+    void enterPeriodView()
     viewMode.value = mode
     return
   }
@@ -269,6 +277,8 @@ watch(() => form.type, (type, oldType) => {
   // 类型变了，轮换表里的内容结构也变了，必须丢弃旧行
   rotationRows.value = []
   periodDays.value = []
+  periodNeedByWeekday.value = {}
+  periodTermStart.value = ''
   // 逐节轮换只在课程表调整下可用，切到别的类型必须离开该视图
   if (viewMode.value === 'period' && !periodRotationAvailable.value) viewMode.value = 'list'
   if (rotationAvailable.value) {
@@ -668,20 +678,65 @@ function pickSingleClass(scopes) {
   return {school: classes[0][0], grade: classes[0][1], cls: classes[0][2]}
 }
 
-async function loadPeriodDivider(school, grade) {
+// 读取作息表配置，供逐节轮换视图用：分隔线（横条）、各天节数（添加一天的默认节数）、
+// 开学日期（把「这一周」换算成学期第几周，预览默认落在本周执行的方案）。
+// 同一份配置多处共用，抽成一个入口，避免重复拉取与重复映射。
+// 某一天的节数：优先用作息表选项里的 need（已按 max(下标)+1 算好），
+// 没有时退回分隔线的最大下标 + 1，与后端 timetableNeedCount 一致
+function periodNeedOf(label, dividerArr) {
+  const optionNeed = label ? Number(needByLabelMap.value.get(label)) : Number.NaN
+  if (Number.isFinite(optionNeed) && optionNeed >= 1) return optionNeed
+  if (!Array.isArray(dividerArr) || dividerArr.length === 0) return Number.NaN
+  return Math.max(...dividerArr.map(Number)) + 1
+}
+
+async function loadPeriodConfig(school, grade) {
   try {
-    const { divider } = await fetchTimetableDivider(school, grade)
+    const { divider, start } = await fetchTimetableDivider(school, grade)
     const byWeekday = {}
+    const needByWeekday = {}
     for (const [weekday, label] of Object.entries(periodTimetableLabels.value)) {
       const arr = label ? divider[label] : null
       if (Array.isArray(arr)) byWeekday[weekday] = arr.map(Number)
+      const need = periodNeedOf(label, arr)
+      if (Number.isFinite(need) && need >= 1) needByWeekday[weekday] = need
     }
     periodDivider.value = byWeekday
+    periodNeedByWeekday.value = needByWeekday
+    periodTermStart.value = start || ''
   } catch (e) {
-    // 横条的分隔线只是辅助信息，拿不到就不画
-    console.warn('[autorun] 分隔线读取失败', e)
-    periodDivider.value = {}
+    // 分隔线/开学日期都只是辅助信息，拿不到就不画、预览退回第 1 周
+    console.warn('[autorun] 作息表配置读取失败', e)
   }
+}
+
+// 每天用哪张作息表只存在班级课表里（DailyClass[].Timetable）。
+// 「添加一天」的默认节数依赖它，所以进入视图时就要取，不能以导入轮换课程为前提，
+// 否则首次手动添加一天会退回全局限的最大值（也就是「莫名变成最长那天」）。
+function applyTimetableLabels(dailyClass) {
+  const labels = {}
+  for (let idx = 0; idx < (Array.isArray(dailyClass) ? dailyClass.length : 0); idx++) {
+    labels[idx] = String(dailyClass[idx]?.timetable || '')
+  }
+  periodTimetableLabels.value = labels
+}
+
+async function loadClassTimetableLabels(target) {
+  if (!target) return
+  try {
+    const { dailyClass } = await fetchClassScheduleRaw(target.school, target.grade, target.cls)
+    applyTimetableLabels(dailyClass)
+  } catch (e) {
+    // 只是默认节数的辅助信息，取不到就退回生效域上限
+    console.warn('[autorun] 班级作息表映射读取失败', e)
+  }
+}
+
+// 进入视图或导入后按当前生效域取一次配置（学校/年级级也能取到作息表配置）
+function loadPeriodConfigForScope() {
+  const pair = pickSchoolGrade(form.scope)
+  if (!pair) return Promise.resolve()
+  return loadPeriodConfig(pair.school, pair.grade)
 }
 
 async function importFromClassSchedule() {
@@ -699,10 +754,8 @@ async function importFromClassSchedule() {
       return
     }
     periodDays.value = days
-    const labels = {}
-    dailyClass.forEach((day, idx) => { labels[idx] = String(day?.timetable || '') })
-    periodTimetableLabels.value = labels
-    await loadPeriodDivider(target.school, target.grade)
+    applyTimetableLabels(dailyClass)
+    await loadPeriodConfig(target.school, target.grade)
     message.success('已导入 ' + days.length + ' 天，保存将展开为 ' + countExpandedEntries(days) + ' 条每周轮换条目')
   } catch (e) {
     console.warn('[autorun] 课表导入失败', e)
@@ -727,6 +780,7 @@ function applyTask(d) {
   form.entries = entries.length > 0
       ? ensureEntryKeys(entries.map(e => normalizeEntry(e, form.type)))
       : [makeEntry(form.type)]
+  if (periodRotationAvailable.value && collapseEntriesToPerDay(form.entries).length) switchView('period')
   // 必须在赋值之后再注册：nextTick 回调一定排在本次 watcher 队列之后
   nextTick(() => { suppressTypeWatch.value = false })
   void loadGradeOptions()
@@ -781,6 +835,7 @@ function cleanAction(action) {
     const out = {schedule: {periods: action.schedule?.periods || []}}
     // 逐节轮换的来源标记必须随保存落库，否则下次打开编辑器就认不出自己的条目
     if (action.source) out.source = action.source
+    if (Array.isArray(action.periodLengths)) out.periodLengths = action.periodLengths
     return out
   }
   if (form.type === AutorunType.ALL) return {timetableId: action.timetableId, schedule: {periods: action.schedule?.periods || []}}
@@ -969,7 +1024,9 @@ async function confirmSave(pwd) {
               :subject-options="subjectsOpts"
               :divider-by-weekday="periodDivider"
               :timetable-by-weekday="periodTimetableLabels"
+              :periods-by-weekday="periodNeedByWeekday"
               :max-periods="swapPeriodCount"
+              :term-week="periodTermWeek"
               :loading="periodImporting"
               @import="importFromClassSchedule"
           />

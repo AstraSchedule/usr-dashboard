@@ -680,6 +680,15 @@ function pickSingleClass(scopes) {
 // 读取作息表配置，供逐节轮换视图用：分隔线（横条）、各天节数（添加一天的默认节数）、
 // 开学日期（把「这一周」换算成学期第几周，预览默认落在本周执行的方案）。
 // 同一份配置多处共用，抽成一个入口，避免重复拉取与重复映射。
+// 某一天的节数：优先用作息表选项里的 need（已按 max(下标)+1 算好），
+// 没有时退回分隔线的最大下标 + 1，与后端 timetableNeedCount 一致
+function periodNeedOf(label, dividerArr) {
+  const optionNeed = label ? Number(needByLabelMap.value.get(label)) : Number.NaN
+  if (Number.isFinite(optionNeed) && optionNeed >= 1) return optionNeed
+  if (!Array.isArray(dividerArr) || dividerArr.length === 0) return Number.NaN
+  return Math.max(...dividerArr.map(Number)) + 1
+}
+
 async function loadPeriodConfig(school, grade) {
   try {
     const { divider, start } = await fetchTimetableDivider(school, grade)
@@ -688,11 +697,7 @@ async function loadPeriodConfig(school, grade) {
     for (const [weekday, label] of Object.entries(periodTimetableLabels.value)) {
       const arr = label ? divider[label] : null
       if (Array.isArray(arr)) byWeekday[weekday] = arr.map(Number)
-      // 节数优先用作息表选项里的 need（已按 max(下标)+1 算好），
-      // 没有时退回分隔线的最大下标 + 1，与后端 timetableNeedCount 一致
-      const optionNeed = label ? Number(needByLabelMap.value.get(label)) : NaN
-      const dividerNeed = Array.isArray(arr) && arr.length > 0 ? Math.max(...arr.map(Number)) + 1 : NaN
-      const need = Number.isFinite(optionNeed) && optionNeed >= 1 ? optionNeed : dividerNeed
+      const need = periodNeedOf(label, arr)
       if (Number.isFinite(need) && need >= 1) needByWeekday[weekday] = need
     }
     periodDivider.value = byWeekday

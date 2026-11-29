@@ -56,12 +56,27 @@ export function dayCycleWeeks(periods) {
   return lengths.length === 0 ? 1 : lcmAll(lengths)
 }
 
+// 一个节次是否「配置了」：至少有一周填了非空科目。
+// 全空的节次视为未配置，展开时不写进条目，后端也就不覆盖原课表的这一节 —— 即稀疏覆盖。
+function hasSubjectWeek(period) {
+  const weeks = Array.isArray(period?.weeks) ? period.weeks : []
+  return weeks.some(value => String(value ?? '').trim() !== '')
+}
+
+// 只保留用户真正配置过的节次（稀疏覆盖的边界）
+export function configuredPeriods(periods) {
+  return (Array.isArray(periods) ? periods : [])
+      .filter(period => Math.floor(Number(period?.no) || 0) > 0 && hasSubjectWeek(period))
+}
+
 // 展开后会产生多少条条目（不含超限被拒绝的天）
 export function countExpandedEntries(days) {
   let total = 0
   for (const day of (Array.isArray(days) ? days : [])) {
-    const cycle = dayCycleWeeks(day?.periods)
-    if (cycle > 1 && cycle <= MAX_ROTATION_WEEKS) total += cycle
+    const periods = configuredPeriods(day?.periods)
+    if (!periods.length) continue
+    const cycle = dayCycleWeeks(periods)
+    if (cycle <= MAX_ROTATION_WEEKS) total += cycle
   }
   return total
 }
@@ -74,7 +89,7 @@ function isWeekday(value) {
 // 某一天在周期内第 week 周（0 起）的整张课表：每节按自己的序列取模，空序列保持为空
 function periodsOfWeek(periods, week) {
   const out = []
-  for (const period of periods) {
+  for (const period of configuredPeriods(periods)) {
     const no = Math.floor(Number(period?.no) || 0)
     if (no <= 0) continue
     const weeks = Array.isArray(period?.weeks) ? period.weeks : []
@@ -92,6 +107,7 @@ function buildRotationEntry(weekday, cycle, week, periods, makeKey) {
     when: { kind: 'weekly', everyWeeks: cycle, weekOffset: week, weekdays: [weekday] },
     action: { schedule: { periods: periodsOfWeek(periods, week) }, source: PERIOD_ROTATION_SOURCE }
   }
+  if (week === 0) entry.action.periodLengths = configuredPeriods(periods).map(p => p.weeks.length)
   if (typeof makeKey === 'function') entry._key = makeKey()
   return entry
 }
@@ -103,9 +119,9 @@ export function expandPerDayRotation(days, makeKey) {
   for (const day of (Array.isArray(days) ? days : [])) {
     const weekday = Number(day?.weekday)
     if (!isWeekday(weekday)) continue
-    const periods = Array.isArray(day?.periods) ? day.periods : []
+    const periods = configuredPeriods(day?.periods)
     const cycle = dayCycleWeeks(periods)
-    if (cycle <= 1) continue
+    if (!periods.length) continue
     if (cycle > MAX_ROTATION_WEEKS) {
       errors.push({ weekday, cycle })
       continue
@@ -150,7 +166,7 @@ function asManagedCandidate(entry) {
   if (!matchesPeriodShape(entry) || !isCleanPeriodMeta(entry)) return null
   const every = Math.floor(Number(entry.when.everyWeeks) || 0)
   const offset = Math.floor(Number(entry.when.weekOffset) || 0)
-  if (every < 2 || offset < 0 || offset >= every) return null
+  if (every < 1 || (every === 1 && !isGeneratedPeriodRotationEntry(entry)) || offset < 0 || offset >= every) return null
   return { entry, every, offset, weekday: Number(entry.when.weekdays[0]) }
 }
 
@@ -180,14 +196,26 @@ function subjectOfWeek(group, week, no) {
   return source ? String(source.subject ?? '') : ''
 }
 
+function compactWeeks(weeks, length) {
+  const repeats = n => n > 0 && weeks.length % n === 0 && weeks.every((v, i) => v === weeks[i % n])
+  if (Number.isInteger(length) && repeats(length)) return weeks.slice(0, length)
+  if (weeks.every(v => !v)) return []
+  for (let n = 1; n < weeks.length; n++) {
+    if (repeats(n)) return weeks.slice(0, n)
+  }
+  return weeks
+}
+
 function buildManagedDay(weekday, group) {
   if (!isFullCycleGroup(group)) return null
   const cycle = group[0].every
+  const first = group.find(item => item.offset === 0).entry.action
   return {
     weekday,
     periods: collectPeriodNumbers(group).map(no => ({
       no,
-      weeks: Array.from({ length: cycle }, (_, week) => subjectOfWeek(group, week, no))
+      weeks: compactWeeks(Array.from({ length: cycle }, (_, week) => subjectOfWeek(group, week, no)),
+        first.periodLengths?.[first.schedule.periods.findIndex(p => Number(p.no) === no)])
     }))
   }
 }
@@ -223,7 +251,63 @@ export function mergePeriodRotationEntries(entries, days, makeKey) {
   const list = Array.isArray(entries) ? entries : []
   const { managed } = collectManagedPeriodEntries(list)
   const { entries: expanded, errors } = expandPerDayRotation(days, makeKey)
-  return { entries: [...list.filter(entry => !managed.has(entry)), ...expanded], errors }
+  // 按天分组：重建的条目要落回原来那一天的位置。
+  // 直接「删掉旧的 + 全部追加到末尾」会把逐节轮换整体挪到最后生效，
+  // 让排在它后面的手工条目失去优先级（只改任务名再保存也会变语义）。
+  const byWeekday = new Map()
+  for (const entry of expanded) {
+    const weekday = Number(entry?.when?.weekdays?.[0])
+    if (!byWeekday.has(weekday)) byWeekday.set(weekday, [])
+    byWeekday.get(weekday).push(entry)
+  }
+  const placed = new Set()
+  const merged = []
+  for (const entry of list) {
+    if (!managed.has(entry)) {
+      merged.push(entry)
+      continue
+    }
+    const weekday = asManagedCandidate(entry)?.weekday
+    if (placed.has(weekday)) continue
+    placed.add(weekday)
+    merged.push(...(byWeekday.get(weekday) || []))
+  }
+  // 视图里新加的天没有旧条目可替换，追加到末尾
+  for (const [weekday, group] of byWeekday) {
+    if (!placed.has(weekday)) merged.push(...group)
+  }
+  return { entries: merged, errors }
+}
+
+// ---- 周次定位：编辑/预览时自动落到「这一周实际执行的方案」 ----
+// 与 usr-backend/service/schedule.go 的 CalcWeekNumber 保持同一套语义：
+// 周一切分，开学当周为第 1 周，开学前归第 1 周。
+
+// 把日期归一到「所在周的周一」（本地时区，只比较年月日）
+function mondayOf(date) {
+  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate())
+  const sinceMonday = (d.getDay() + 6) % 7
+  d.setDate(d.getDate() - sinceMonday)
+  return d
+}
+
+// 学期第几周（1 起）。startDate 为 'YYYY-MM-DD'，非法/缺省返回 1
+export function termWeekNumber(startDate, now = new Date()) {
+  const text = String(startDate || '').trim()
+  const matched = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text)
+  if (!matched) return 1
+  const start = new Date(Number(matched[1]), Number(matched[2]) - 1, Number(matched[3]))
+  if (Number.isNaN(start.getTime())) return 1
+  const days = Math.round((mondayOf(now) - mondayOf(start)) / 86400000)
+  if (days < 0) return 1
+  return Math.floor(days / 7) + 1
+}
+
+// 某一天在当前学期周内轮到周期里的第几周（1 起，落在 1..cycle）
+export function activeCycleWeek(cycle, termWeek) {
+  const n = Math.max(1, Math.floor(Number(cycle) || 1))
+  const week = Math.max(1, Math.floor(Number(termWeek) || 1))
+  return ((week - 1) % n) + 1
 }
 
 // 空槽（[] 或 ['']）视为未配置；其余保留原样，空字符串也保留（表示该周没有课）

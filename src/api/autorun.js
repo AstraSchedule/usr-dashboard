@@ -490,15 +490,20 @@ export async function fetchClassScheduleRaw(school, grade, cls) {
   return { dailyClass: days }
 }
 
-// 作息表配置里的分隔线（作息表名 -> 课程序号数组，0 起），仅用于逐节轮换视图的课表横条
+// 作息表配置：divider 是分隔线（作息表名 -> 课程序号数组，0 起），供逐节轮换视图的课表横条；
+// start 是开学日期（YYYY-MM-DD），用于把「这一周」换算成学期第几周，定位当前执行的轮换方案
 export async function fetchTimetableDivider(school, grade) {
   try {
     const resp = await axios.get(`${APISRV}/web/config/${school}/${grade}/timetable`)
     const divider = resp?.data?.divider
-    return { divider: divider && typeof divider === 'object' ? divider : {} }
+    const start = resp?.data?.start
+    return {
+      divider: divider && typeof divider === 'object' ? divider : {},
+      start: typeof start === 'string' ? start : ''
+    }
   } catch (e) {
-    console.warn('[autorun] 分隔线读取失败', e)
-    return { divider: {} }
+    console.warn('[autorun] 作息表配置读取失败', e)
+    return { divider: {}, start: '' }
   }
 }
 
